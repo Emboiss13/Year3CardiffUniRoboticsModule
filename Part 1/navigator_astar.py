@@ -4,6 +4,8 @@ Created on August 26, 2025
 @author: Juan D. Hernandez Vega (HernandezVegaJ@cardiff.ac.uk)
 @author: Steven Silva (SilvaS1@cardiff.ac.uk)
 
+Modified by Giuliana Emberson November 12, 2025
+
 Purpose: Implementation of navigator class that uses the A* algorithm to solve
 a path planning problem
 """
@@ -11,6 +13,7 @@ a path planning problem
 import time
 import rclpy
 import rclpy.node
+from rclpy.callback_groups import ReentrantCallbackGroup, MutuallyExclusiveCallbackGroup
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import OccupancyGrid, Path
 from std_msgs.msg import Bool
@@ -19,6 +22,8 @@ from tf2_ros import TransformListener, Buffer, TransformException
 from grid_planners_demo.collision_checker import CollisionChecker
 from grid_planners_demo.node import Node
 from grid_planners_demo.planners.astar import AStar
+import math
+from tf_transformations import euler_from_quaternion
 
 
 class Navigator(rclpy.node.Node):
@@ -60,6 +65,9 @@ class Navigator(rclpy.node.Node):
         self.declare_parameter("max_planning_bounds", [20, 20])
         self.max_planning_bounds = self.get_parameter("max_planning_bounds").value
 
+        # ===============================
+        # ! State variables and flags
+        # ===============================
         # stores map information
         self.map = None
 
@@ -79,11 +87,18 @@ class Navigator(rclpy.node.Node):
         self.start = None
         self.goal = None
 
-        #! Flags to check the status of the robot, the query and the map
+        #! Goal status
+        self.goal_available = False
         self.is_goal_cancelled = False
         self.is_goal_reached = False
+
+        #! Flags to check the status of the robot, the query and the map
+        self.solution_path = None
+        self.solved = False
         self.is_map_loaded = False
         self.is_robot_moving = False
+        self.failure_counter = 0
+        self.planner = None
 
         # ! transform objects to listen to tfs
         self.tf_buffer = Buffer()
@@ -92,34 +107,62 @@ class Navigator(rclpy.node.Node):
         time.sleep(1)
 
         # =======================================
+        #! CALLBACK GROUPS
+        # =======================================
+        # One group for the long-running goal callback (planning loop)
+        # Another group for all other callbacks (TF, map, controller topics)
+        self.goal_callback_group = MutuallyExclusiveCallbackGroup()
+        self.general_callback_group = ReentrantCallbackGroup()
+
+        # =======================================
         #! SUBSCRIBERS
         # =======================================
         # A TFMessage message, not really used, just defined to obtain
         #  the transforms in the callback
         self.start_sub = self.create_subscription(
-            TFMessage, "/tf", self.robot_pose_callback, 10
+            TFMessage,
+            "/tf",
+            self.robot_pose_callback,
+            10,
+            callback_group=self.general_callback_group,
         )
 
         # A PoseStamped message to get the goal pose
         self.goal_sub = self.create_subscription(
-            PoseStamped, "/goal_pose", self.goal_query_callback, 10
+            PoseStamped,
+            "/goal_pose",
+            self.goal_query_callback,
+            10,
+            callback_group=self.goal_callback_group,
         )
 
         # ? subscribers to communicate with the controller
         # A Bool message to get know if the controller is sending velocities
         # to the robot
         self.robot_moving_sub = self.create_subscription(
-            Bool, "/robot_is_moving", self.robot_moving_callback, 10
+            Bool,
+            "/robot_is_moving",
+            self.robot_moving_callback,
+            10,
+            callback_group=self.general_callback_group,
         )
 
         # A Bool message to know when the robot has reached the goal
         self.goal_reached_sub = self.create_subscription(
-            Bool, "/goal_reached", self.goal_reached_callback, 10
+            Bool,
+            "/goal_reached",
+            self.goal_reached_callback,
+            10,
+            callback_group=self.general_callback_group,
         )
 
         # A OccupancyGrid message including the information of occupied areas
         self.map_sub = self.create_subscription(
-            OccupancyGrid, self.map_topic, self.map_callback, 10
+            OccupancyGrid,
+            self.map_topic,
+            self.map_callback,
+            10,
+            callback_group=self.general_callback_group,
         )
 
         # =======================================
@@ -132,6 +175,11 @@ class Navigator(rclpy.node.Node):
         self.stop_motion_pub = self.create_publisher(Bool, "/stop_motion", 10)
         # publishes the goal for the controller
         self.goal_pub = self.create_publisher(PoseStamped, "/goal_controller", 10)
+
+        # =======================================
+        #! Initialisation complete
+        # =======================================
+        self.get_logger().info("Online A* Navigator initialised.")
 
     # =======================================
     #! CALLBACKS
@@ -188,7 +236,9 @@ class Navigator(rclpy.node.Node):
     def goal_query_callback(self, pose_msg: PoseStamped) -> bool:
         """Goal query callback
 
-        Obtain goal query and ask for the planning callback
+        Obtain goal query and run the planning loop inside this callback.
+        This function is called ONCE per goal message, and internally
+        loops while planning and monitoring the path.
 
         Args:
             pose_msg (geometry_msgs.msg.PoseStamped): message with the information of the
@@ -207,10 +257,35 @@ class Navigator(rclpy.node.Node):
         self.goal = pose_msg.pose
         self.is_goal_cancelled = False
         self.is_goal_reached = False
+        self.goal_available = True
+
+        # reset previous solution so we replan for a new goal
+        self.solution_path = None
+        self.solved = False
 
         self.get_logger().info("Received new goal")
         self.goal_pub.publish(pose_msg)  # communicate the goal to controller
-        return self.planning_callback()  # start running path planning routine
+
+        # =====================================================
+        # ! Planning loop
+        # =====================================================
+        planning_rate_hz = 10.0
+        period = 1.0 / planning_rate_hz
+
+        while (
+            rclpy.ok()
+            and self.goal_available
+            and not self.is_goal_reached
+            and not self.is_goal_cancelled
+        ):
+            # perform one planning cycle
+            self.planning_callback()
+
+            time.sleep(period)
+
+        # At this point, goal has been reached, cancelled, or node is shutting down
+        # self.solved indicates whether a valid path was found at some point
+        return self.solved
 
     def map_callback(self, map_msg: OccupancyGrid):
         """Obtain map used for the planning callback
@@ -228,6 +303,10 @@ class Navigator(rclpy.node.Node):
         Main planning function where the whole process is carried,
         definition of the start and goal, map and solving of the query"""
 
+        if not self.goal_available:
+            return
+        
+        # =====================================================
         #! 1. Define start and goal states as nodes
         start = Node.from_tf(self.robot_position, self.robot_orientation)
         goal = Node.from_pose(self.goal)
@@ -237,7 +316,7 @@ class Navigator(rclpy.node.Node):
             return False
 
         #! 3. Define Collision Checker
-        collision_checker = CollisionChecker(
+        self.collision_checker = CollisionChecker(
             self.map, self.robot_radius, self.max_planning_bounds
         )
 
@@ -245,53 +324,125 @@ class Navigator(rclpy.node.Node):
         if (
             not start
             or not goal
-            or not collision_checker
-            or not collision_checker.is_node_free(goal)
-            or not collision_checker.is_node_free(start)
+            or not self.collision_checker
+            or not self.collision_checker.is_node_free(goal)
+            or not self.collision_checker.is_node_free(start)
         ):
             self.get_logger().warning(
                 "Goal can't be reached, either start or goal are in collision"
             )
+
             # Clearing path from RViz for visualization purposes
             self.path_pub.publish(self.nodes_to_path_msg([]))
+            self.solution_path = None
+            self.solved = False
             return False
 
-        #! 5. Define planner
+        # =====================================================
+        # ! No path yet --> Calculate a solution path
+        # =====================================================
+        if not self.solution_path:
+            self.planner = AStar()
+            self.planner.set_start(start)  # set start state
+            self.planner.set_goal(goal)  # set goal state
+            self.planner.set_collision_checker(self.collision_checker)  # set collision node checker
+            # set tolerance to find the goal
+            self.planner.set_goal_tolerance(self.goal_tolerance)
 
-        planner = AStar()
+            #! 6. Solve the path planning query
 
-        planner.set_start(start)  # set start state
-        planner.set_goal(goal)  # set goal state
-        planner.set_collision_checker(collision_checker)  # set collision node checker
-        # set tolerance to find the goal
-        planner.set_goal_tolerance(self.goal_tolerance)
+            self.get_logger().info("Searching solution path...")
+            solved = self.planner.solve()  # solve the query
 
-        #! 6. Solve the path planning query
+            if solved:  # if the query is solved
+                path_length = self.planner.get_path_length()  # show path length
+                self.get_logger().info(f"Path length: {path_length} meters")
 
-        self.get_logger().info("Searching solution path...")
-        solved = planner.solve()  # solve the query
+                self.solution_path = self.planner.get_solution_path()  # obtain solution path
+                self.get_logger().info("Solution path found")
+                if self.use_path_smoother:  # smooth the path if option enabled
+                    self.solution_path = self.smooth_path(self.solution_path)
+                # turn the solution path into a ROS2 message
+                path_msg = self.nodes_to_path_msg(self.solution_path)
 
-        if solved:  # if the query is solved
-            path_length = planner.get_path_length()  # show path length
-            self.get_logger().info(f"Path length: {path_length} meters")
+                #! 7. Send path to controller
+                self.path_pub.publish(path_msg)
+                path_len = self.planner.get_path_length()
+                self.get_logger().info(f"Path length: {path_len:.3f} m")
+            else:
+                # =====================================================
+                # A* failed to find a path --> stop the robot
+                # =====================================================
+                self.failure_counter += 1
+                self.get_logger().warning(f"No path found (attempt {self.failure_counter})")
 
-            solution_path = planner.get_solution_path()  # obtain solution path
-            self.get_logger().info("Solution path found")
-            if self.use_path_smoother:  # smooth the path if option enabled
-                solution_path = self.smooth_path(solution_path)
-            # turn the solution path into a ROS2 message
-            path_msg = self.nodes_to_path_msg(solution_path)
+                # Stop robot motion and clear path
+                self.path_pub.publish(self.nodes_to_path_msg([]))
+                self.stop_motion_pub.publish(Bool(data=True))
 
-            #! 7. Send path to controller
-            self.path_pub.publish(path_msg)
+                # After 3 consecutive failures, move robot forward slightly
+                if self.failure_counter == 3:
+                    self.move_forward_for_visibility()
+                    self.get_logger().info("Attempting to improve visibility...")
 
-            return True
+                # After 5 failures, reset the path planner 
+                if self.failure_counter >= 5:
+                    self.get_logger().info(" Resetting path planner...")
+                    self.failure_counter = 0
+                    self.planner = None  # forces fresh planner next cycle
+            return
 
-        self.get_logger().warning("No path found")
-        # Clearing path from RViz for visualization purposes
-        self.path_pub.publish(self.nodes_to_path_msg([]))
-        return False
+        # =====================================================
+        # ! Path exists --> Check if the path is still collision-free
+        # =====================================================
+        occ_nodes = self.collision_checker.is_path_free(self.solution_path)
 
+        # if occ_nodes has more than one node, it means the path is not collision free
+        if len(occ_nodes) > 0:
+            self.get_logger().warning("Path blocked, replanning...")
+            self.stop_motion_pub.publish(Bool(data=True))
+            self.solution_path = None
+            self.solved = False
+            return
+
+        # =====================================================
+        # ! Reset if goal reached or cancelled
+        # =====================================================
+        if self.is_goal_reached or self.is_goal_cancelled:
+            self.solution_path = None
+            self.goal_available = False
+            self.solved = False
+            self.get_logger().info("Goal reached or cancelled, resetting planner.")
+            return
+        
+    # =======================================
+    #! Helper functions
+    # =======================================
+    def move_forward_for_visibility(self, step=0.25):
+        """Moves the robot slightly forward (if safe) to improve map visibility."""
+        if not self.robot_position or not self.robot_orientation:
+            return
+
+        _, _, yaw = euler_from_quaternion(self.robot_orientation)
+
+        # Compute forward offset
+        new_x = self.robot_position[0] + step * math.cos(yaw)
+        new_y = self.robot_position[1] + step * math.sin(yaw)
+
+        temp_node = Node(new_x, new_y)
+
+        # Check if forward position is free
+        if self.collision_checker and self.collision_checker.is_node_free(temp_node):
+            self.get_logger().info(" Moved forward to improve visibility...")
+            temp_goal = PoseStamped()
+            temp_goal.header.frame_id = "map"
+            temp_goal.pose.position.x = new_x
+            temp_goal.pose.position.y = new_y
+            temp_goal.pose.orientation.w = 1.0
+            self.goal_pub.publish(temp_goal)
+        else:
+            self.get_logger().info("Cannot nudge â€” obstacle ahead.")
+    
     def smooth_path(self, path: list, window: int = 4) -> list:
         """Smooth path
 
@@ -347,22 +498,22 @@ class Navigator(rclpy.node.Node):
         self.stop_motion_pub.publish(Bool(data=True))
         self.is_goal_cancelled = True
 
-
 def main(args=None):
     rclpy.init(args=args)
     navigator_node = Navigator()
+
+    # Multi-threaded executor so that goal callback (with planning loop) can run in parallel with TF/map/controller callbacks.
+    executor = rclpy.executors.MultiThreadedExecutor(num_threads=4)
+    executor.add_node(navigator_node)
+
     try:
-        rclpy.spin(navigator_node)
+        executor.spin()
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         navigator_node.cancel_goal()
     finally:
+        executor.shutdown()
+        navigator_node.destroy_node()
         rclpy.try_shutdown()
-
-    # Destroy the node explicitly
-    # (optional - otherwise it will be done automatically
-    # when the garbage collector destroys the node object)
-    navigator_node.destroy_node()
-    rclpy.shutdown()
 
 
 if __name__ == "__main__":
