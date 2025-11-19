@@ -17,6 +17,7 @@
 #include <ompl/geometric/planners/prm/PRM.h>
 #include <ompl/geometric/SimpleSetup.h>
 #include <ompl/config.h>
+#include <ompl/geometric/PathSimplifier.h>
 
 // ROS2
 #include <rclcpp/rclcpp.hpp>
@@ -436,21 +437,32 @@ void PlannFramework::planningCallback()
         // ! requesting octomap service
         // ==================================================================
 
-        RCLCPP_DEBUG(this->get_logger(), "Requesting the map from %s...", octomap_service_.c_str());
+        // DEBUG only every 2s
+        RCLCPP_DEBUG_THROTTLE(
+            this->get_logger(), *this->get_clock(), 2000 /* ms */,
+            "Requesting the map from %s...", octomap_service_.c_str());
 
         auto request = std::make_shared<GetOctomap::Request>();
-        auto result = octomap_client_->async_send_request(request);
+        auto result  = octomap_client_->async_send_request(request);
 
-        if (rclcpp::spin_until_future_complete(this->get_node_base_interface(), result) == rclcpp::FutureReturnCode::SUCCESS)
+        if (rclcpp::spin_until_future_complete(this->get_node_base_interface(), result)
+            == rclcpp::FutureReturnCode::SUCCESS)
         {
-            RCLCPP_WARN(this->get_logger(), "Obtained Octomap");
+            // Success message only every 2s
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(), *this->get_clock(), 2000 /* ms */,
+                "Obtained Octomap");
         }
         else
         {
-            RCLCPP_ERROR(this->get_logger(), "Failed to call service %s", octomap_service_.c_str());
+            // Error less frequent, every 5s
+            RCLCPP_ERROR_THROTTLE(
+                this->get_logger(), *this->get_clock(), 5000 /* ms */,
+                "Failed to call service %s", octomap_service_.c_str());
         }
 
         auto octomap_msg = result.get()->map;
+
 
         // ==================================================================
         // ! 3. Set state validity checker
@@ -546,6 +558,12 @@ void PlannFramework::planningCallback()
             // and inquire about the found path
 
             og::PathGeometric path = simple_setup_->getSolutionPath();
+            const auto &si = simple_setup_->getSpaceInformation();
+            const auto &pd = simple_setup_->getProblemDefinition();
+            const ob::GoalPtr goal = pd->getGoal();
+            const ob::OptimizationObjectivePtr obj = pd->getOptimizationObjective();
+            og::PathSimplifier simplifier(si, goal, obj);
+            simplifier.simplifyMax(path);  // runs shortcutting + collapse + B-spline
 
             // generates varios little segments for the waypoints obtained from the planner
             path.interpolate(int(path.length() / 0.2));
