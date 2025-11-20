@@ -1,15 +1,16 @@
 # CM3118 – Motion Planning Coursework 
-### Student: Giuliana Emberson
-### Student number: 22034631
 
-This ZIP archive contains my modified ROS packages for the two parts of the coursework:
+This ZIP archive contains my modified files for the two parts of the coursework:
 
-- `grid_planners_demo`          (Part 1 – Online A* in Python)
-- `sampling_planners_demo`      (Part 2 – Online RRT* in Python & C++)
-- `slam_examples`               (unmodified, provided for simulation)
+- `navigator_astar.py`            (Part 1 – Online A* in Python)
+- `navigator_rtt_star.py`.        (Part 2 – Online RRT* in Python)
+- `planning_framework_main.cpp`   (Part 2 – Online RRT* in C++)
+- `slam_examples`                 (unmodified, not provided)
 
 No additional world files were created. The default house-like environment supplied in the module was used for all tests.
 
+
+--------------------------------------------------------
 
 ## Video evidence
 
@@ -34,12 +35,17 @@ C++ implementation:
  - [video 3](https://www.youtube.com/watch?v=ziDcwv4ykxk)
 
 
+
+--------------------------------------------------------
+
 ## How to Run the Code
 
 Each part must be ran in two terminals. Ensure your workspace has been built with `colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo` and sourced with:
 
  `source install/setup.bash` or `exec bash`
 
+
+--------------------------------------------------------
 
 
 ## PART 1 — Online A* Motion Planning (Python)
@@ -82,6 +88,10 @@ This launches:
  - These were also used when recording the assessment videos.
 
 
+
+--------------------------------------------------------
+
+
 ## PART 2 — Online RRT* Motion Planning (Python & C++)
 
 ### Terminal 1 – Start simulation + online OctoMap:
@@ -94,6 +104,7 @@ You may run either the Python RRT* implementation or the C++ OMPL implementation
 
 
 ---
+
 ### Python RRT* Navigator:
 
 `ros2 launch sampling_planners_demo goto_rrt_star_demo.launch.py`
