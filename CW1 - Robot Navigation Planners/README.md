@@ -1,5 +1,6 @@
-
-# CM3118 – Motion Planning Coursework
+# CM3118 – Motion Planning Coursework 
+### Student: Giuliana Emberson
+### Student number: 22034631
 
 This ZIP archive contains my modified ROS packages for the two parts of the coursework:
 
