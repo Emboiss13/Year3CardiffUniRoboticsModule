@@ -4,6 +4,8 @@ Created on August 26, 2025
 @author: Juan D. Hernandez Vega (HernandezVegaJ@cardiff.ac.uk)
 @author: Steven Silva (SilvaS1@cardiff.ac.uk)
 
+Edited: Giuliana Emberson (December 2025)
+
 Purpose: PRM algorithm implementation used for path planning
 """
 
@@ -38,10 +40,10 @@ def timeit(func):
     return timeit_wrapper
 
 
-class PRM:
-    """PRM class
+class LazyPRM:
+    """LazyPRM class
 
-    PRM algorithm implementation as a planner to solve start-to-goal queries"""
+    LazyPRM algorithm implementation as a planner to solve start-to-goal queries"""
 
     def __init__(self):
 
@@ -236,9 +238,9 @@ class PRM:
         """
         for i in range(samples_number):
             nrand = self.sample()
-            if self.collision_checker.is_node_free(nrand):
-                if (nrand.theta1, nrand.theta2) not in self.graph:
-                    self.graph[(nrand.theta1, nrand.theta2)] = nrand
+
+            if (nrand.theta1, nrand.theta2) not in self.graph:
+                self.graph[(nrand.theta1, nrand.theta2)] = nrand
 
     @timeit
     def generate_connections(self):
@@ -255,9 +257,7 @@ class PRM:
                 ):
                     if _n1.calculate_distance(
                         self.graph[n2_coord]
-                    ) <= self.neighbor_distance and self.collision_checker.is_connection_free(
-                        _n1, self.graph[n2_coord], self.step_size
-                    ):
+                    ) <= self.neighbor_distance:
                         self.graph[n1_coord].connections[n2_coord] = self.graph[
                             n2_coord
                         ]
@@ -362,17 +362,43 @@ class PRM:
         while len(self.open_list) > 0:
             temp_node = heapq.heappop(self.open_list)[1]
             current_node = self.nodes[temp_node]
+            connections = list(
+                self.graph[(current_node.theta1, current_node.theta2)].connections.items()
+            )
+            counter = 0
 
-            # check connections from the current graph
-            # this is similar as checking for the first
-            # nodes neighbors
-            for connection in self.graph[
-                (current_node.theta1, current_node.theta2)
-            ].connections.items():
+            # check connections from the current graph using lazy validation
+            while counter < len(connections):
+                
+                node_coord, node_obj = connections[counter]
+
+                # validating edge before using it
+                if not self.collision_checker.is_connection_free(
+                    current_node, node_obj, self.step_size
+                ):
+                    self.graph[(current_node.theta1, current_node.theta2)].connections.pop(
+                        node_coord, None
+                    )
+                    if node_coord in self.graph:
+                        self.graph[node_coord].connections.pop(
+                            (current_node.theta1, current_node.theta2), None
+                        )
+                    self.connections.discard(
+                        ((current_node.theta1, current_node.theta2), node_coord)
+                    )
+
+                    print(f"Removing node {node_coord}")
+                    
+                    self.connections.discard(
+                        (node_coord, (current_node.theta1, current_node.theta2))
+                    )
+                    counter += 1
+                    continue
+
                 # if distance to the goal node is very low then the query is solved
-                if connection[1].calculate_distance(goal_node) < self.tolerance:
-                    connection[1].parent = current_node
-                    self.solution_path = connection[1].backtrack_path()
+                if node_obj.calculate_distance(goal_node) < self.tolerance:
+                    node_obj.parent = current_node
+                    self.solution_path = node_obj.backtrack_path()
 
                     # if the solution path is higher than zero distance
                     # means the query has been actually solved
@@ -386,33 +412,35 @@ class PRM:
                 # if no path has been found yet
                 # the new cost is found from the current node to the start
                 # towards one of its connections
-                new_cost = current_node._g + connection[1].calculate_distance(
+                new_cost = current_node._g + node_obj.calculate_distance(
                     current_node
                 )
 
                 # if the new node is not yet in the search
                 # it is added with an infinite cost
-                if (connection[1].theta1, connection[1].theta2) not in self._g:
-                    self._g[(connection[1].theta1, connection[1].theta2)] = math.inf
+                if (node_obj.theta1, node_obj.theta2) not in self._g:
+                    self._g[(node_obj.theta1, node_obj.theta2)] = math.inf
 
                 # if a new cost is less than the previous one then change parents
-                if new_cost < self._g[(connection[1].theta1, connection[1].theta2)]:
-                    self._g[(connection[1].theta1, connection[1].theta2)] = new_cost
-                    connection[1]._g = new_cost
-                    connection[1].h = connection[1].calculate_distance(self.goal)
-                    connection[1].f = connection[1]._g + connection[1].h
-                    connection[1].parent = current_node
+                if new_cost < self._g[(node_obj.theta1, node_obj.theta2)]:
+                    self._g[(node_obj.theta1, node_obj.theta2)] = new_cost
+                    node_obj._g = new_cost
+                    node_obj.h = node_obj.calculate_distance(self.goal)
+                    node_obj.f = node_obj._g + node_obj.h
+                    node_obj.parent = current_node
 
                     # update the priority queue
                     heapq.heappush(
                         self.open_list,
                         (
-                            connection[1].f,
-                            (connection[1].theta1, connection[1].theta2),
+                            node_obj.f,
+                            (node_obj.theta1, node_obj.theta2),
                         ),
                     )
-                    self.nodes[(connection[1].theta1, connection[1].theta2)] = (
-                        connection[1]
+                    self.nodes[(node_obj.theta1, node_obj.theta2)] = (
+                        node_obj
                     )
+                
+                counter += 1
         # if no solution is found, then False is returned
         return False
