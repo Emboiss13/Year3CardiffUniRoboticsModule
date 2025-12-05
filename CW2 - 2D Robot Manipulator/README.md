@@ -2,7 +2,22 @@
 
 `lazy_prm.py` implements a LazyPRM motion planner for a 2-DOF robotic manipulator, extending the PRM implementation in `prm.py`. Unlike the original implementation, the LazyPRM planner creates the roadmap without collision checking in the learning phase and validates nodes and edges only when a potential path is being found in the query phase (changes in `solve()` function). This in theory should allow for a more efficient planning method to take place.
 
-### How to Run the Code?
+<br>
+
+---
+
+### Video Evidence
+
+ - [video 1](https://youtu.be/z5wO7kT0fDg)
+ - [video 2](https://youtu.be/TU4mVy3i_Jk)
+ - [video 3](https://youtu.be/gprhznP2Iig)
+
+
+---
+
+<br>
+
+## How to Run the Code?
 
 Each part must be ran in two terminals. Ensure your workspace has been built with `colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo` and sourced with:
 
@@ -12,7 +27,9 @@ Then run the planner with:
 
 `ros2 launch simple_arm_demo arm_prm_demo.launch.py`
 
-### How is lazyPRM different from PRM?
+<br>
+
+## How is lazyPRM different from PRM?
 
 - Roadmap construction is unchanged: sample nodes, connect neighbors within neighbor_distance.
 
@@ -20,7 +37,9 @@ Then run the planner with:
 
 - This moves collision-checking cost from build time to query time, often reducing total work because only edges relevant to the active path are checked.
 
-#### Parameters
+<br>
+
+## Parameters
 
 ```bash
 arm_demo_node:
@@ -32,14 +51,4 @@ arm_demo_node:
 ```
 
 
----
-
-#### Video Evidence
-
- - [video 1](https://youtu.be/z5wO7kT0fDg)
- - [video 2](https://youtu.be/TU4mVy3i_Jk)
- - [video 3](https://youtu.be/gprhznP2Iig)
-
-
----
 
